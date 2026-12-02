@@ -15,12 +15,14 @@ pub struct ScreenImage {
 
 fn encode_rgba_as_jpeg_base64(img: &image::RgbaImage, quality: u8) -> Result<String, String> {
     let mut buf = Vec::new();
+    // image 0.25's JPEG encoder rejects Rgba8, so drop the alpha channel first.
+    let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
     JpegEncoder::new_with_quality(&mut buf, quality)
         .encode(
-            img.as_raw(),
-            img.width(),
-            img.height(),
-            ColorType::Rgba8.into(),
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            ColorType::Rgb8.into(),
         )
         .map_err(|e| format!("jpeg encoding failed: {e}"))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(&buf))
@@ -185,4 +187,19 @@ pub fn capture_focused_window() -> Result<Option<ScreenImage>, String> {
         .first()
         .ok_or_else(|| "no monitors found".into())
         .and_then(|m| capture_monitor(m).map(Some))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    /// Needs a running Wayland session with spectacle, so it is ignored by default:
+    /// `cargo test spectacle_captures -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn spectacle_captures_screen() {
+        for flag in ["-f", "-m", "-a"] {
+            let img = super::spectacle_capture(flag).expect("spectacle capture");
+            println!("{flag}: {}x{}, {} base64 chars", img.width, img.height, img.data_base64.len());
+            assert!(img.width > 100 && img.height > 100 && img.data_base64.len() > 1000);
+        }
+    }
 }
