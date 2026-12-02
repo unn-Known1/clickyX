@@ -134,6 +134,9 @@ pub fn show_overlay<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             window
                 .show()
                 .map_err(|e| format!("show overlay {label}: {e}"))?;
+            // Click-through must be set after show(): on Linux the GdkWindow only exists once
+            // the window is realized, and doing it on the hidden window panics tao (upstream #131).
+            let _ = window.set_ignore_cursor_events(true);
             shown = true;
         } else {
             break;

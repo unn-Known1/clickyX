@@ -58,7 +58,6 @@ impl<R: Runtime> OverlayWindowManager<R> {
             let window = builder
                 .build()
                 .map_err(|e| format!("create overlay window {label}: {e}"))?;
-            let _ = window.set_ignore_cursor_events(true);
             self.windows.insert(label, window);
             log::info!(
                 "Created overlay window for screen {} ({})",
@@ -128,7 +127,6 @@ impl<R: Runtime> OverlayWindowManager<R> {
                 let window = builder
                     .build()
                     .map_err(|e| format!("refresh create {label}: {e}"))?;
-                let _ = window.set_ignore_cursor_events(true);
                 self.windows.insert(label, window);
             }
         }
