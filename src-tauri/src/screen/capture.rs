@@ -15,12 +15,14 @@ pub struct ScreenImage {
 
 fn encode_rgba_as_jpeg_base64(img: &image::RgbaImage, quality: u8) -> Result<String, String> {
     let mut buf = Vec::new();
+    // image 0.25's JPEG encoder rejects Rgba8, so drop the alpha channel first.
+    let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
     JpegEncoder::new_with_quality(&mut buf, quality)
         .encode(
-            img.as_raw(),
-            img.width(),
-            img.height(),
-            ColorType::Rgba8.into(),
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            ColorType::Rgb8.into(),
         )
         .map_err(|e| format!("jpeg encoding failed: {e}"))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(&buf))
@@ -85,6 +87,37 @@ fn with_capture_guide<T>(result: Result<T, String>) -> Result<T, String> {
     })
 }
 
+/// KWin has no wlr-screencopy, so xcap's Wayland capture fails on KDE Plasma. On Wayland we shell out
+/// to spectacle (silent, no portal prompt); shortcut: needs spectacle installed, ~2-3 s per capture.
+#[cfg(target_os = "linux")]
+fn spectacle_capture(flag: &str) -> Result<ScreenImage, String> {
+    let on_wayland = std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland")
+        || std::env::var("WAYLAND_DISPLAY").is_ok();
+    if !on_wayland {
+        return Err("not wayland".into());
+    }
+    let path = std::env::temp_dir().join(format!("clickyx-{}.jpg", uuid::Uuid::new_v4()));
+    let out = std::process::Command::new("spectacle")
+        .args(["-b", "-n", flag, "-o"])
+        .arg(&path)
+        .output()
+        .map_err(|e| format!("spectacle failed to start: {e}"))?;
+    let bytes = std::fs::read(&path);
+    let _ = std::fs::remove_file(&path);
+    let bytes = bytes.map_err(|_| {
+        format!("spectacle produced no image: {}", String::from_utf8_lossy(&out.stderr))
+    })?;
+    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("spectacle image decode: {e}"))?
+        .to_rgba8();
+    Ok(ScreenImage {
+        id: 0,
+        width: img.width(),
+        height: img.height(),
+        data_base64: encode_rgba_as_jpeg_base64(&img, 85)?,
+    })
+}
+
 fn capture_monitor(monitor: &Monitor) -> Result<ScreenImage, String> {
     let id = monitor.id().map_err(|e| format!("monitor id: {e}"))?;
     let width = monitor.width().map_err(|e| format!("monitor width: {e}"))?;
@@ -104,6 +137,11 @@ fn capture_monitor(monitor: &Monitor) -> Result<ScreenImage, String> {
 }
 
 pub fn capture_all_screens() -> Result<Vec<ScreenImage>, String> {
+    #[cfg(target_os = "linux")]
+    match spectacle_capture("-f") {
+        Ok(img) => return Ok(vec![img]),
+        Err(e) => log::debug!("spectacle capture unavailable, using xcap: {e}"),
+    }
     let monitors = Monitor::all().map_err(|e| format!("enumerate monitors: {e}"))?;
     monitors
         .iter()
@@ -113,6 +151,11 @@ pub fn capture_all_screens() -> Result<Vec<ScreenImage>, String> {
 }
 
 pub fn capture_cursor_screen() -> Result<ScreenImage, String> {
+    #[cfg(target_os = "linux")]
+    match spectacle_capture("-m") {
+        Ok(img) => return Ok(img),
+        Err(e) => log::debug!("spectacle capture unavailable, using xcap: {e}"),
+    }
     if let Ok(windows) = Window::all() {
         for w in &windows {
             if w.is_focused().unwrap_or(false) {
@@ -137,6 +180,11 @@ pub fn capture_cursor_screen() -> Result<ScreenImage, String> {
 }
 
 pub fn capture_focused_window() -> Result<Option<ScreenImage>, String> {
+    #[cfg(target_os = "linux")]
+    match spectacle_capture("-a") {
+        Ok(img) => return Ok(Some(img)),
+        Err(e) => log::debug!("spectacle capture unavailable, using xcap: {e}"),
+    }
     let windows = Window::all().map_err(|e| format!("enumerate windows: {e}"))?;
     for w in &windows {
         if w.is_focused().unwrap_or(false) {
@@ -173,4 +221,19 @@ pub fn capture_focused_window() -> Result<Option<ScreenImage>, String> {
         .first()
         .ok_or_else(|| "no monitors found".into())
         .and_then(|m| capture_monitor(m).map(Some))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    /// Needs a running Wayland session with spectacle, so it is ignored by default:
+    /// `cargo test spectacle_captures -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn spectacle_captures_screen() {
+        for flag in ["-f", "-m", "-a"] {
+            let img = super::spectacle_capture(flag).expect("spectacle capture");
+            println!("{flag}: {}x{}, {} base64 chars", img.width, img.height, img.data_base64.len());
+            assert!(img.width > 100 && img.height > 100 && img.data_base64.len() > 1000);
+        }
+    }
 }
